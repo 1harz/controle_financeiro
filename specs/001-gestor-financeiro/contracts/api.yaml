@@ -1,0 +1,298 @@
+openapi: 3.0.3
+info:
+  title: Gestor Financeiro Pessoal API
+  description: API para gerenciamento de transações financeiras pessoais
+  version: 1.0.0
+servers:
+  - url: http://localhost:5000
+    description: Servidor de desenvolvimento
+
+paths:
+  /api/transacoes:
+    get:
+      summary: Retorna todas as transações
+      description: Obtém a lista completa de transações financeiras cadastradas
+      responses:
+        '200':
+          description: Lista de transações obtida com sucesso
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Transacao'
+        '500':
+          description: Erro interno do servidor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+
+    post:
+      summary: Cria uma nova transação
+      description: Adiciona uma nova transação financeira ao sistema
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NovaTransacao'
+      responses:
+        '201':
+          description: Transação criada com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transacao'
+        '400':
+          description: Dados inválidos na requisição
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+        '500':
+          description: Erro interno do servidor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+
+  /api/transacoes/{id}:
+    get:
+      summary: Retorna uma transação específica
+      description: Obtém os detalhes de uma transação pelo seu ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: ID da transação
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Transação encontrada com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transacao'
+        '404':
+          description: Transação não encontrada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+        '500':
+          description: Erro interno do servidor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+
+    put:
+      summary: Atualiza uma transação existente
+      description: Modifica os dados de uma transação existente
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: ID da transação
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransacaoAtualizada'
+      responses:
+        '200':
+          description: Transação atualizada com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transacao'
+        '400':
+          description: Dados inválidos na requisição
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+        '404':
+          description: Transação não encontrada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+        '500':
+          description: Erro interno do servidor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+
+    delete:
+      summary: Exclui uma transação
+      description: Remove uma transação do sistema pelo seu ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: ID da transação
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Transação excluída com sucesso
+        '404':
+          description: Transação não encontrada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+        '500':
+          description: Erro interno do servidor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+
+  /api/saldo:
+    get:
+      summary: Retorna o saldo atual
+      description: Calcula e retorna o saldo total (ganhos - gastos)
+      responses:
+        '200':
+          description: Saldo calculado com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Saldo'
+        '500':
+          description: Erro interno do servidor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+
+components:
+  schemas:
+    Transacao:
+      type: object
+      required:
+        - id
+        - descricao
+        - valor
+        - tipo
+        - data
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Identificador único da transação
+          example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+        descricao:
+          type: string
+          maxLength: 200
+          description: Descrição da transação informada pelo usuário
+          example: "Almoço no restaurante"
+        valor:
+          type: number
+          description: Valor da transação (positivo para ganhos, negativo para gastos)
+          example: -45.50
+        tipo:
+          type: string
+          enum: ["ganho", "gasto"]
+          description: Tipo da transação
+          example: "gasto"
+        categoria:
+          type: string
+          enum: ["Comida", "Transporte", "Contas", "Lazer", "Outros"]
+          description: Categoria atribuída automaticamente para gastos
+          example: "Comida"
+        data:
+          type: string
+          format: date-time
+          description: Data e hora de criação da transação
+          example: "2025-10-28T12:45:00.000Z"
+
+    NovaTransacao:
+      type: object
+      required:
+        - descricao
+        - valor
+        - tipo
+      properties:
+        descricao:
+          type: string
+          maxLength: 200
+          description: Descrição da transação
+          example: "Almoço no restaurante"
+        valor:
+          type: number
+          description: Valor da transação (positivo para ganhos, negativo para gastos)
+          example: -45.50
+        tipo:
+          type: string
+          enum: ["ganho", "gasto"]
+          description: Tipo da transação
+          example: "gasto"
+
+    TransacaoAtualizada:
+      type: object
+      required:
+        - descricao
+        - valor
+        - tipo
+      properties:
+        descricao:
+          type: string
+          maxLength: 200
+          description: Nova descrição da transação
+          example: "Jantar no restaurante"
+        valor:
+          type: number
+          description: Novo valor da transação
+          example: -65.00
+        tipo:
+          type: string
+          enum: ["ganho", "gasto"]
+          description: Tipo da transação
+          example: "gasto"
+
+    Saldo:
+      type: object
+      required:
+        - valor
+        - ganhos
+        - gastos
+      properties:
+        valor:
+          type: number
+          description: Saldo total (ganhos - gastos)
+          example: 1500.75
+        ganhos:
+          type: number
+          description: Soma total dos ganhos
+          example: 5000.00
+        gastos:
+          type: number
+          description: Soma total dos gastos (valor absoluto)
+          example: 3499.25
+
+    Erro:
+      type: object
+      required:
+        - erro
+        - mensagem
+      properties:
+        erro:
+          type: string
+          description: Tipo do erro
+          example: "ValidacaoErro"
+        mensagem:
+          type: string
+          description: Descrição detalhada do erro
+          example: "O campo descricao é obrigatório"
