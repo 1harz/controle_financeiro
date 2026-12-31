@@ -1,0 +1,12 @@
+**/node_modules
+**/dist
+**/target
+**/.env
+**/data
+.git
+.github
+.kilo
+.kilocode
+.specify
+specs
+*.md
