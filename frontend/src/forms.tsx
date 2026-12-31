@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { api, type Kind, type Recurring, type Transaction } from './api';
 import { brl, PAYMENTS } from './format';
 import { useStore } from './store';
+import { DateField } from './ui/DateField';
 import { Dialog } from './ui/Dialog';
 import { Field, MoneyField, Segmented, Toggle } from './ui/fields';
 import { CategoryIcon, Dot } from './ui/icons';
@@ -56,7 +57,7 @@ function DraftFields({ form, dateLabel, children }: {
           options={categories.map((c) => ({ value: c.id, label: c.name, icon: <CategoryIcon name={c.icon} /> }))} />
       </div>
       <div className="field-row">
-        <Field label={dateLabel} type="date" value={draft.date} onChange={(date) => set({ date })} />
+        <DateField label={dateLabel} value={draft.date} today={store.today} onChange={(date) => set({ date })} />
         <Select label="Pagamento" value={draft.payment} options={PAYMENTS} onChange={(payment) => set({ payment })} />
       </div>
       {children}

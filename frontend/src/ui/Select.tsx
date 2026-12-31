@@ -1,5 +1,6 @@
 import { Check, ChevronDown } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useClickAway, useOpensUp } from './popover';
 
 export interface Option<T> { value: T; label: string; icon?: ReactNode }
 
@@ -24,14 +25,8 @@ export function Select<T extends string | number | null>({
   const typed = useRef({ text: '', at: 0 });
   const selected = options.find((option) => option.value === value);
 
-  useEffect(() => {
-    if (!open) return;
-    const close = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', close);
-    return () => document.removeEventListener('pointerdown', close);
-  }, [open]);
+  useClickAway(root, open, () => setOpen(false));
+  const up = useOpensUp(root, list, open);
 
   useEffect(() => {
     if (open) list.current?.children[active]?.scrollIntoView({ block: 'nearest' });
@@ -97,7 +92,7 @@ export function Select<T extends string | number | null>({
         <ChevronDown size={16} className="select-chevron" aria-hidden />
       </button>
       {open && (
-        <ul className="select-list" role="listbox" id={`${id}-list`} aria-labelledby={`${id}-label`} ref={list}>
+        <ul className={`select-list ${up ? 'opens-up' : ''}`} role="listbox" id={`${id}-list`} aria-labelledby={`${id}-label`} ref={list}>
           {options.map((option, index) => (
             <li
               key={String(option.value)}

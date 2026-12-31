@@ -20,6 +20,8 @@ use crate::{
 };
 
 const MAX_LISTED: i64 = 12;
+/// Trava para a IA não encher o sistema de categorias.
+const MAX_CATEGORIES: usize = 40;
 
 #[derive(Deserialize)]
 pub struct Incoming {
@@ -67,7 +69,7 @@ struct Context {
 async fn process(app: &App, message: &Incoming) -> AppResult<Outcome> {
     let text = message.text.trim();
     let ignored = Outcome { handled: false, reply: None };
-    let context = {
+    let mut context = {
         let conn = app.db();
         let Some(user) = find_by_phone(&conn, &message.from)? else { return Ok(ignored) };
         let owner_name: String =
@@ -94,7 +96,7 @@ async fn process(app: &App, message: &Incoming) -> AppResult<Outcome> {
         }
     };
 
-    let reply = match answer(app, &context, &message.id, text).await {
+    let reply = match answer(app, &mut context, &message.id, text).await {
         Ok(reply) => reply,
         Err(AppError::BadRequest(reason)) => format!("⚠️ {reason}"),
         Err(error) => {
@@ -136,7 +138,7 @@ fn recent(conn: &Connection, user: i64, current: &str) -> AppResult<Vec<(String,
     Ok(rows)
 }
 
-async fn answer(app: &App, ctx: &Context, id: &str, message: &str) -> AppResult<String> {
+async fn answer(app: &App, ctx: &mut Context, id: &str, message: &str) -> AppResult<String> {
     if message.chars().count() > 1000 {
         return Ok("A mensagem ficou longa demais. Mande em partes menores.".into());
     }
@@ -162,12 +164,12 @@ async fn answer(app: &App, ctx: &Context, id: &str, message: &str) -> AppResult<
         "registrar" => {
             let mut items = reading.lancamentos;
             items.iter_mut().for_each(|item| fix_date(item, message));
-            register(&conn, ctx, id, &items)
+            register(&conn, ctx, id, &mut items)
         }
         "corrigir" => {
             let mut item = reading.correcao;
             item.iter_mut().for_each(|item| fix_date(item, message));
-            correct(&conn, ctx, item.as_ref())
+            correct(&conn, ctx, item.as_mut())
         }
         "desfazer" => undo(&conn, ctx),
         "consultar" => {
@@ -221,6 +223,41 @@ fn category_name(ctx: &Context, id: i64) -> &str {
 fn cents(value: f64) -> i64 {
     // A conversão satura e NaN vira 0, que a validação recusa.
     (value * 100.0).round() as i64
+}
+
+/// Cria a categoria sugerida pela IA quando nenhuma existente serve e a deixa pronta para uso em `ctx`.
+/// Devolve o nome só quando criou.
+fn ensure_category(conn: &Connection, ctx: &mut Context, item: &mut Item, kind: &str) -> AppResult<Option<String>> {
+    let known = item.categoria.as_deref().is_some_and(|name| {
+        text::normalize(name) != "outros" && find_category(ctx, Some(name), Some(kind)).is_some()
+    });
+    let Some(name) = item.categoria_nova.take().filter(|_| !known) else { return Ok(None) };
+    let name = text::capitalize(&name.split_whitespace().collect::<Vec<_>>().join(" "));
+    if let Some(existing) = find_category(ctx, Some(&name), Some(kind)) {
+        item.categoria = Some(existing.name.clone());
+        return Ok(None);
+    }
+    let sensible = (3..=30).contains(&name.chars().count())
+        && name.split(' ').count() <= 3
+        && name.chars().all(|c| c.is_alphabetic() || " -&".contains(c))
+        && find_source(ctx, Some(&name)).is_none()
+        && !matches!(text::normalize(&name).as_str(), "outro" | "nenhuma" | "nova" | "todas");
+    if !sensible || ctx.categories.iter().filter(|c| c.kind == kind).count() >= MAX_CATEGORIES {
+        return Ok(None);
+    }
+    let icon = item.icone_novo.as_deref().filter(|i| ai::ICONS.contains(i)).unwrap_or("tag").to_string();
+    conn.execute("INSERT INTO categories (name, kind, icon) VALUES (?1, ?2, ?3)", params![name, kind, icon])?;
+    ctx.categories.push(Category { id: conn.last_insert_rowid(), name: name.clone(), kind: kind.into(), icon });
+    item.categoria = Some(name.clone());
+    Ok(Some(name))
+}
+
+fn created_note(created: &[String]) -> String {
+    match created {
+        [] => String::new(),
+        [one] => format!("\n🆕 Criei a categoria *{one}*"),
+        many => format!("\n🆕 Criei as categorias *{}*", many.join("*, *")),
+    }
 }
 
 /// Campos de `base` trocados pelos que vieram na mensagem.
@@ -283,23 +320,26 @@ fn describe(ctx: &Context, entry: &Entry) -> String {
     line
 }
 
-fn register(conn: &Connection, ctx: &Context, id: &str, items: &[Item]) -> AppResult<String> {
+fn register(conn: &Connection, ctx: &mut Context, id: &str, items: &mut [Item]) -> AppResult<String> {
     if items.is_empty() || items.iter().any(|i| i.valor.is_none_or(|v| cents(v) <= 0)) {
         return Ok("Qual foi o valor? Mande tudo junto, por exemplo: *20 reais pastel saída*.".into());
     }
     if items.len() > 20 {
         return Ok("São muitos lançamentos de uma vez. Mande até 20 por mensagem.".into());
     }
-    let default = ctx.sources.iter().find(|s| s.is_default).ok_or(AppError::NotFound)?;
+    let default = ctx.sources.iter().find(|s| s.is_default).map(|s| s.id).ok_or(AppError::NotFound)?;
     let tx = conn.unchecked_transaction()?;
     let mut lines = Vec::new();
     let mut touched: Vec<(i64, i64, String)> = Vec::new();
-    for item in items {
+    let mut created = Vec::new();
+    for item in items.iter_mut() {
+        let kind = if item.tipo.as_deref() == Some("entrada") { "in" } else { "out" };
+        created.extend(ensure_category(&tx, ctx, item, kind)?);
         let entry = merge(
             ctx,
             item,
             Entry {
-                source_id: default.id,
+                source_id: default,
                 category_id: 0,
                 kind: "out".into(),
                 amount_cents: 0,
@@ -324,7 +364,7 @@ fn register(conn: &Connection, ctx: &Context, id: &str, items: &[Item]) -> AppRe
     db::run_recurring(conn, dates::today())?;
 
     let title = if items.len() == 1 { "✅ Anotado" } else { "✅ Anotados" };
-    let mut reply = format!("{title}\n{}\n", lines.join("\n\n"));
+    let mut reply = format!("{title}\n{}{}\n", lines.join("\n\n"), created_note(&created));
     let mut shown = Vec::new();
     for (source, ..) in &touched {
         if !shown.contains(source) {
@@ -388,7 +428,7 @@ fn undo(conn: &Connection, ctx: &Context) -> AppResult<String> {
     Ok(format!("↩️ Desfeito: *{}*", names.join(", ")))
 }
 
-fn correct(conn: &Connection, ctx: &Context, item: Option<&Item>) -> AppResult<String> {
+fn correct(conn: &Connection, ctx: &mut Context, item: Option<&mut Item>) -> AppResult<String> {
     let Some(item) = item else {
         return Ok("O que devo corrigir? Por exemplo: *na verdade foi 25*.".into());
     };
@@ -421,14 +461,21 @@ fn correct(conn: &Connection, ctx: &Context, item: Option<&Item>) -> AppResult<S
             })
         },
     )?;
-    let entry = merge(ctx, item, current)?;
     let tx = conn.unchecked_transaction()?;
+    let kind = match item.tipo.as_deref() {
+        Some("entrada") => "in".to_string(),
+        Some("saida") => "out".to_string(),
+        _ => current.kind.clone(),
+    };
+    let created = ensure_category(&tx, ctx, item, &kind)?;
+    let entry = merge(ctx, item, current)?;
     tx.execute("DELETE FROM transactions WHERE batch = ?1", [&batch])?;
     finance::insert(&tx, &entry, &batch, "whatsapp", ctx.user.id)?;
     tx.commit()?;
     Ok(format!(
-        "✏️ Corrigido\n{}\n\nSaldo {}: *{}*",
+        "✏️ Corrigido\n{}{}\n\nSaldo {}: *{}*",
         describe(ctx, &entry),
+        created_note(created.as_slice()),
         source_name(ctx, entry.source_id),
         brl(balance(conn, ctx, entry.source_id)?)
     ))

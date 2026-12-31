@@ -29,6 +29,9 @@ pub struct Item {
     pub descricao: Option<String>,
     pub fonte: Option<String>,
     pub categoria: Option<String>,
+    /// Nome sugerido quando nenhuma categoria existente serve.
+    pub categoria_nova: Option<String>,
+    pub icone_novo: Option<String>,
     pub data: Option<String>,
     pub pagamento: Option<String>,
     pub parcelas: Option<u32>,
@@ -46,6 +49,12 @@ pub struct Question {
     pub data_inicio: Option<String>,
     pub data_fim: Option<String>,
 }
+
+/// Ícones que o site conhece (frontend/src/ui/icons.tsx).
+pub const ICONS: &[&str] = &[
+    "tag", "utensils", "car", "house", "receipt", "gamepad", "heart", "bag", "book", "repeat", "wrench", "banknote",
+    "store", "phone", "plane", "gift", "pet", "gym", "laptop",
+];
 
 pub const INTENTS: &[&str] =
     &["registrar", "consultar", "corrigir", "desfazer", "link", "ajuda", "conversa"];
@@ -100,7 +109,8 @@ Categorias de saída: {out}.\nCategorias de entrada: {inc}.\n\n\
 Intenções:\n\
 - registrar: informa um gasto ou um ganho. Preencha lancamentos.\n\
 - consultar: pergunta sobre valores, gastos, entradas, saldo, limites ou próximas contas. Preencha consulta.\n\
-- corrigir: muda o último lançamento (\"na verdade foi 25\", \"era da {other}\"). Preencha correcao só com o que muda.\n\
+- corrigir: muda o último lançamento (\"na verdade foi 25\", \"era da {other}\"). Preencha correcao só com o que muda. Se pedir uma \
+categoria que não existe, coloque o nome em categoria_nova.\n\
 - desfazer: apagar o último lançamento.\n- link: pede o site ou painel.\n- ajuda: pergunta o que dá para fazer.\n\
 - conversa: qualquer outra coisa. Use resposta com uma frase curta em português, sem inventar valores.\n\n\
 lancamentos, um item por gasto ou ganho:\n\
@@ -108,6 +118,10 @@ lancamentos, um item por gasto ou ganho:\n\
 - descricao é curta e sem valor, fonte ou data: \"Pastel\", \"Uber\". Sem detalhe, \"Entrada {other}\".\n\
 - fonte: a citada na mensagem; sem citação, \"{default}\".\n\
 - mensal é true só para o que se repete todo mês.\n\
+- categoria: a existente que combina com o assunto. Se só \"Outros\" serviria e o assunto é claro, use \"Outros\" e \
+sugira em categoria_nova um nome amplo e reutilizável de 1 ou 2 palavras (VPS, domínio e software: \"Tecnologia\"; \
+ração: \"Pets\"), com o icone_novo mais parecido. Nunca use marca, loja, pessoa ou o próprio item como nome. \
+Se uma existente serve ou o assunto não está claro, categoria_nova é \"\".\n\
 - Passar dinheiro de uma fonte para outra são dois itens. \"tirei 500 da {other} pra mim\" vira:\n\
   1) tipo saida, valor 500, descricao \"Retirada\", fonte \"{other}\"\n\
   2) tipo entrada, valor 500, descricao \"Retirada {other}\", fonte \"{default}\"\n\n\
@@ -139,6 +153,8 @@ fn schema(sources: &[Source], categories: &[Category]) -> Value {
         "descricao": text,
         "fonte": one_of(&source_names),
         "categoria": one_of(&category_names),
+        "categoria_nova": text,
+        "icone_novo": one_of(ICONS),
         "data": text,
         "pagamento": one_of(PAYMENTS),
         "parcelas": { "type": "INTEGER" },
@@ -151,7 +167,7 @@ fn schema(sources: &[Source], categories: &[Category]) -> Value {
             "lancamentos": { "type": "ARRAY", "items": {
                 "type": "OBJECT",
                 "properties": item,
-                "required": ["tipo", "descricao", "fonte", "categoria", "data", "mensal"]
+                "required": ["tipo", "descricao", "fonte", "categoria", "categoria_nova", "data", "mensal"]
             } },
             "correcao": { "type": "OBJECT", "properties": item },
             "consulta": {

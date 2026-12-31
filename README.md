@@ -11,7 +11,7 @@ WhatsApp → Meta → maxfrio (webhook) ─┬─ mensagem de dinheiro → finan
 
 O número do WhatsApp é o mesmo da MaxFrio. O maxfrio confere a assinatura da Meta, oferece ao financeiro as mensagens dos números em `FINANCE_PHONES` e envia a resposta. O financeiro não precisa do token da Meta.
 
-A IA (Gemini) só transforma texto em dados; quem soma é o banco. Mensagens no formato curto (`20 reais pastel saída`) nem passam por ela. Se o Gemini estiver fora do ar, regras locais atendem o básico.
+A IA (Gemini) só transforma texto em dados; quem soma é o banco. Se nenhuma categoria servir, ela cria uma nova e passa a reaproveitá-la. Mensagens no formato curto (`20 reais pastel saída`) nem passam por ela. Se o Gemini estiver fora do ar, regras locais atendem o básico.
 
 | Mensagem | O que acontece |
 |---|---|

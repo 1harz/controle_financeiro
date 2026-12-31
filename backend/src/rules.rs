@@ -19,6 +19,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("Educação", "educacao curso livro faculdade escola"),
     ("Assinaturas", "assinaturas assinatura netflix spotify"),
     ("Materiais e ferramentas", "material materiais ferramenta ferramentas peca pecas tubo cobre compressor"),
+    ("Tecnologia", "tecnologia vps servidor hospedagem dominio software computador notebook teclado mouse monitor"),
     ("Salário", "salario"),
     ("Vendas", "venda vendas vendi"),
     ("Serviços", "servico servicos instalacao manutencao"),

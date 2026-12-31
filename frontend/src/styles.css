@@ -237,6 +237,29 @@ main { padding: 24px 32px 48px; max-width: 1240px; width: 100%; }
 .select-list li > svg { color: var(--ink-2); }
 .select-list li.active { background: var(--hover); }
 .select-list li[aria-selected='true'] { font-weight: 600; }
+.opens-up { top: auto !important; bottom: calc(100% - 20px); }
+.select-compact .opens-up { bottom: calc(100% + 6px); }
+
+.date { position: relative; }
+.calendar {
+  position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; width: 292px; padding: 10px;
+  border: 1px solid var(--line); border-radius: 13px; background: var(--raised); box-shadow: var(--shadow);
+  animation: pop 0.12s ease-out;
+}
+.calendar header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.calendar strong { font-size: 0.93rem; font-weight: 600; }
+.calendar-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.calendar-days abbr { padding: 4px 0; text-align: center; text-decoration: none; font-size: 0.72rem; color: var(--ink-2); }
+.calendar-days button {
+  height: 36px; padding: 0; border: 0; border-radius: 9px; background: none; font-size: 0.88rem;
+  font-variant-numeric: tabular-nums; transition: background 0.12s;
+}
+.calendar-days button:hover { background: var(--hover); }
+.calendar-days .outside { color: var(--ink-2); opacity: 0.55; }
+.calendar-days [aria-current] { box-shadow: inset 0 0 0 1px var(--line-strong); font-weight: 600; }
+.calendar-days [aria-pressed='true'] { background: var(--ink); color: var(--on-ink); font-weight: 600; opacity: 1; }
+.calendar footer { display: flex; gap: 4px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.calendar footer .button { flex: 1; min-height: 32px; padding: 0 6px; font-size: 0.85rem; }
 .segmented { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--hover); }
 .segmented button { flex: 1; min-height: 32px; padding: 0 14px; border: 0; border-radius: 8px; background: none; color: var(--ink-2); font-size: 0.9rem; white-space: nowrap; }
 .segmented button[aria-pressed='true'] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 0.12); }

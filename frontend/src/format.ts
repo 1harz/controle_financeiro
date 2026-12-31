@@ -13,6 +13,8 @@ const local = (iso: string) => {
   const [year = 0, month = 1, day = 1] = iso.split('-').map(Number);
   return new Date(year, month - 1, day);
 };
+const toIso = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 const trimDot = (value: string) => value.replace('.', '');
 
 export const monthName = (month: string) => {
@@ -42,6 +44,34 @@ export function monthBounds(month: string): { from: string; to: string } {
   const last = new Date(year, number, 0).getDate();
   return { from: `${month}-01`, to: `${month}-${String(last).padStart(2, '0')}` };
 }
+
+export function addDays(iso: string, by: number): string {
+  const date = local(iso);
+  date.setDate(date.getDate() + by);
+  return toIso(date);
+}
+
+/** Mesmo dia em outro mês, sem passar do último: 31 vira 28 ou 30. */
+export function addMonths(iso: string, by: number): string {
+  const month = shiftMonth(iso.slice(0, 7), by);
+  const last = monthBounds(month).to.slice(8);
+  return `${month}-${iso.slice(8) > last ? last : iso.slice(8)}`;
+}
+
+/** Semanas completas (domingo a sábado) que cobrem o mês. */
+export function monthWeeks(month: string): string[][] {
+  const { from, to } = monthBounds(month);
+  let day = addDays(from, -local(from).getDay());
+  const weeks: string[][] = [];
+  while (day <= to) {
+    weeks.push(Array.from({ length: 7 }, (_, i) => addDays(day, i)));
+    day = addDays(day, 7);
+  }
+  return weeks;
+}
+
+export const numericDate = (iso: string) => iso.split('-').reverse().join('/');
+export const longDate = (iso: string) => fullDay.format(local(iso));
 
 export const PAYMENTS = [
   { value: '', label: 'Não informar' },

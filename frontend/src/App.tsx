@@ -201,7 +201,7 @@ function Shell({ user, theme, toggleTheme, onLogout }: {
                 />
               )}
               {user.owner && page.path !== '/ajustes' && (
-                <button type="button" className="button primary add" onClick={() => setCreating(true)}>
+                <button type="button" className="button primary add" aria-label="Lançar" onClick={() => setCreating(true)}>
                   <Plus size={18} aria-hidden /><span>Lançar</span>
                 </button>
               )}

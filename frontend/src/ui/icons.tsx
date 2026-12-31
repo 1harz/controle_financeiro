@@ -1,5 +1,5 @@
 import {
-  Banknote, BookOpen, Car, Dumbbell, Gamepad2, Gift, HeartPulse, House, PawPrint, Plane, ReceiptText,
+  Banknote, BookOpen, Car, Dumbbell, Gamepad2, Gift, HeartPulse, House, Laptop, PawPrint, Plane, ReceiptText,
   Repeat, ShoppingBag, Smartphone, Store, Tag, Utensils, Wrench, type LucideIcon,
 } from 'lucide-react';
 
@@ -17,6 +17,7 @@ export const CATEGORY_ICONS: Record<string, { icon: LucideIcon; label: string }>
   wrench: { icon: Wrench, label: 'Ferramenta' },
   banknote: { icon: Banknote, label: 'Dinheiro' },
   store: { icon: Store, label: 'Loja' },
+  laptop: { icon: Laptop, label: 'Tecnologia' },
   phone: { icon: Smartphone, label: 'Celular' },
   plane: { icon: Plane, label: 'Viagem' },
   gift: { icon: Gift, label: 'Presente' },

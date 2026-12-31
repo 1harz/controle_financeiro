@@ -306,6 +306,47 @@ async fn ia_registra_varios_parcelados_e_mensais() {
 }
 
 #[tokio::test]
+async fn ia_cria_categoria_uma_vez_e_reaproveita() {
+    let url = fake_gemini(json!({ "intencao": "registrar", "lancamentos": [
+        { "tipo": "saida", "valor": 39, "descricao": "VPS", "categoria": "Outros", "categoria_nova": "tecnologia", "icone_novo": "laptop" },
+        { "tipo": "saida", "valor": 10, "descricao": "Domínio", "categoria": "Outros", "categoria_nova": "Tecnologia" },
+        // Existente vence a sugestão, e nomes sem sentido são ignorados.
+        { "tipo": "saida", "valor": 5, "descricao": "Pastel", "categoria": "Alimentação", "categoria_nova": "Pastelaria" },
+        { "tipo": "saida", "valor": 7, "descricao": "Coisa", "categoria": "Outros", "categoria_nova": "MaxFrio" }
+    ] }))
+    .await;
+    let app = app_with(&url);
+    let total = || -> i64 { app.db().query_row("SELECT count(*) FROM categories", [], |r| r.get(0)).unwrap() };
+    let before = total();
+    let (_, reply) = say(&app, "m1", RAUL, "vps 39, domínio 10, pastel 5 e coisa 7").await;
+    assert!(reply.contains("Criei a categoria *Tecnologia*") && reply.contains("Pessoal · Tecnologia"), "{reply}");
+    assert_eq!(total(), before + 1);
+    let used: (i64, String) = app
+        .db()
+        .query_row(
+            "SELECT count(*), max(c.icon) FROM transactions t JOIN categories c ON c.id = t.category_id WHERE c.name = 'Tecnologia'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(used, (2, "laptop".into()));
+    let (_, reply) = say(&app, "m2", RAUL, "de novo a mesma coisa").await;
+    assert!(!reply.contains("Criei") && total() == before + 1, "{reply}");
+    // Depois de criada, o formato curto já usa sem chamar a IA.
+    let (_, reply) = say(&app, "m3", RAUL, "40 reais vps saida").await;
+    assert!(reply.contains("Pessoal · Tecnologia") && reply.contains("R$ 40,00"), "{reply}");
+}
+
+#[tokio::test]
+async fn ia_corrige_para_categoria_nova() {
+    let url = fake_gemini(json!({ "intencao": "corrigir", "correcao": { "categoria_nova": "Festas" } })).await;
+    let app = app_with(&url);
+    say(&app, "m1", RAUL, "20 reais pastel saida").await;
+    let (_, reply) = say(&app, "m2", RAUL, "a categoria é festas").await;
+    assert!(reply.contains("Pessoal · Festas") && reply.contains("R$ 20,00"), "{reply}");
+}
+
+#[tokio::test]
 async fn ia_corrige_o_ultimo_lancamento() {
     let url = fake_gemini(json!({ "intencao": "corrigir", "correcao": { "valor": 25, "fonte": "MaxFrio" } })).await;
     let app = app_with(&url);
