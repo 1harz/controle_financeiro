@@ -74,15 +74,32 @@ async fn add_mother(app: &Shared, owner: &str) -> String {
 
 /// Manda uma mensagem como o maxfrio faria e devolve (tratada, resposta).
 async fn say(app: &Shared, id: &str, from: &str, text: &str) -> (bool, String) {
+    deliver(app, json!({ "id": id, "from": from, "text": text })).await
+}
+
+async fn deliver(app: &Shared, message: Value) -> (bool, String) {
     let request = Request::post("/internal/whatsapp")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, "Bearer segredo")
-        .body(Body::from(json!({ "id": id, "from": from, "text": text }).to_string()))
+        .body(Body::from(message.to_string()))
         .unwrap();
     let response = router(app.clone()).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
     (body["handled"].as_bool().unwrap(), body["reply"].as_str().unwrap_or("").to_string())
+}
+
+#[tokio::test]
+async fn mensagem_entregue_com_muito_atraso_e_ignorada() {
+    let app = app_with("");
+    let now = chrono::Utc::now().timestamp();
+    let count = || -> i64 { app.db().query_row("SELECT count(*) FROM transactions", [], |r| r.get(0)).unwrap() };
+    let late = json!({ "id": "a", "from": RAUL, "text": "20 reais pastel saida", "sent_at": now - 3600 });
+    assert_eq!(deliver(&app, late).await, (true, String::new()));
+    assert_eq!(count(), 0);
+    let recent = json!({ "id": "b", "from": RAUL, "text": "20 reais pastel saida", "sent_at": now - 60 });
+    assert!(deliver(&app, recent).await.1.contains("R$ 20,00"));
+    assert_eq!(count(), 1);
 }
 
 /// Gemini falso: o modelo A responde 404 e o B devolve o JSON combinado.

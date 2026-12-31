@@ -20,6 +20,9 @@ use crate::{
 };
 
 const MAX_LISTED: i64 = 12;
+/// A Meta guarda por até 7 dias o que não conseguiu entregar. Responder tão tarde confunde, e a pessoa
+/// pode já ter mandado de novo.
+const MAX_DELAY_SECONDS: i64 = 10 * 60;
 /// Trava para a IA não encher o sistema de categorias.
 const MAX_CATEGORIES: usize = 40;
 
@@ -28,6 +31,9 @@ pub struct Incoming {
     id: String,
     from: String,
     text: String,
+    /// Quando a pessoa enviou, em segundos (Unix).
+    #[serde(default)]
+    sent_at: Option<i64>,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -78,6 +84,10 @@ async fn process(app: &App, message: &Incoming) -> AppResult<Outcome> {
             finance::sources(&conn, &user.scope)?.into_iter().filter(|s| !s.archived).collect();
         if !user.owner && !rules::viewer_question(text, &owner_name, &sources) {
             return Ok(ignored);
+        }
+        if message.sent_at.is_some_and(|sent| chrono::Utc::now().timestamp() - sent > MAX_DELAY_SECONDS) {
+            tracing::info!("mensagem do WhatsApp ignorada: chegou com mais de 10 minutos de atraso");
+            return Ok(Outcome { handled: true, reply: None });
         }
         // A Meta reenvia o webhook quando a resposta demora: a mesma mensagem só conta uma vez.
         let fresh = conn.execute(
