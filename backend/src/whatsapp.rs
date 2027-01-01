@@ -20,6 +20,10 @@ use crate::{
 };
 
 const MAX_LISTED: i64 = 12;
+/// Lançamentos que a IA enxerga para corrigir ou apagar.
+const MAX_RECENT: usize = 15;
+/// Acima disso, apagar só pelo site: evita que uma frase mal interpretada leve tudo.
+const MAX_DELETED: usize = 5;
 /// A Meta guarda por até 7 dias o que não conseguiu entregar. Responder tão tarde confunde, e a pessoa
 /// pode já ter mandado de novo.
 const MAX_DELAY_SECONDS: i64 = 10 * 60;
@@ -67,9 +71,24 @@ pub async fn receive(
 struct Context {
     user: User,
     owner_name: String,
+    /// Nomes de quem usa o sistema, para a IA não tratar ninguém por parentesco.
+    people: Vec<String>,
     sources: Vec<Source>,
     categories: Vec<Category>,
     history: Vec<(String, String)>,
+    /// Do mais novo ao mais antigo. A IA os cita pelo número, que começa em 1.
+    purchases: Vec<Purchase>,
+}
+
+/// Uma compra registrada: um lançamento, todas as parcelas dele ou uma conta fixa recém-criada.
+#[derive(Clone)]
+struct Purchase {
+    ids: Vec<i64>,
+    entry: Entry,
+    batch: String,
+    origin: String,
+    monthly: bool,
+    created_at: i64,
 }
 
 async fn process(app: &App, message: &Incoming) -> AppResult<Outcome> {
@@ -99,7 +118,12 @@ async fn process(app: &App, message: &Incoming) -> AppResult<Outcome> {
         }
         Context {
             history: recent(&conn, user.id, &message.id)?,
+            purchases: if user.owner { purchases(&conn)? } else { Vec::new() },
             categories: finance::categories(&conn)?,
+            people: conn
+                .prepare_cached("SELECT name FROM users ORDER BY id")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?,
             user,
             owner_name,
             sources,
@@ -148,6 +172,104 @@ fn recent(conn: &Connection, user: i64, current: &str) -> AppResult<Vec<(String,
     Ok(rows)
 }
 
+fn purchases(conn: &Connection) -> AppResult<Vec<Purchase>> {
+    // As parcelas têm ids seguidos, então a janela de ids evita ler a tabela inteira.
+    let mut list: Vec<Purchase> = conn
+        .prepare_cached(
+            "SELECT group_concat(id), source_id, category_id, kind, sum(amount_cents), description, min(date), payment,
+                    count(*), batch, origin, created_at
+             FROM transactions WHERE id > (SELECT coalesce(max(id), 0) FROM transactions) - 1500
+             GROUP BY CASE WHEN installment_total IS NULL THEN id
+                      ELSE batch || '|' || description || '|' || kind || '|' || source_id || '|' || installment_total END
+             ORDER BY created_at DESC, min(id) DESC LIMIT ?1",
+        )?
+        .query_map([MAX_RECENT as i64], |r| {
+            Ok(Purchase {
+                ids: r.get::<_, String>(0)?.split(',').filter_map(|id| id.parse().ok()).collect(),
+                entry: Entry {
+                    source_id: r.get(1)?,
+                    category_id: r.get(2)?,
+                    kind: r.get(3)?,
+                    amount_cents: r.get(4)?,
+                    description: r.get(5)?,
+                    date: r.get(6)?,
+                    payment: r.get(7)?,
+                    installments: Some(r.get(8)?),
+                },
+                batch: r.get(9)?,
+                origin: r.get(10)?,
+                monthly: false,
+                created_at: r.get(11)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let monthly: Vec<Purchase> = conn
+        .prepare_cached(
+            "SELECT r.id, r.source_id, r.category_id, r.kind, r.amount_cents, r.description, r.next_date, r.payment,
+                    r.batch, m.created_at
+             FROM recurring r JOIN wa_messages m ON m.id = r.batch WHERE m.created_at > unixepoch() - 86400",
+        )?
+        .query_map([], |r| {
+            Ok(Purchase {
+                ids: vec![r.get(0)?],
+                entry: Entry {
+                    source_id: r.get(1)?,
+                    category_id: r.get(2)?,
+                    kind: r.get(3)?,
+                    amount_cents: r.get(4)?,
+                    description: r.get(5)?,
+                    date: r.get(6)?,
+                    payment: r.get(7)?,
+                    installments: None,
+                },
+                batch: r.get(8)?,
+                origin: "whatsapp".into(),
+                monthly: true,
+                created_at: r.get(9)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    list.extend(monthly);
+    // A ordenação é estável: no empate, mantém a ordem do banco.
+    list.sort_by_key(|p| std::cmp::Reverse(p.created_at));
+    list.truncate(MAX_RECENT);
+    Ok(list)
+}
+
+/// A lista de recentes como a IA a recebe.
+fn numbered(ctx: &Context) -> String {
+    let last = ctx.purchases.iter().find(|p| p.origin == "whatsapp").map(|p| p.batch.as_str());
+    let mut text = String::new();
+    for (i, purchase) in ctx.purchases.iter().enumerate() {
+        let entry = &purchase.entry;
+        let mut line = format!(
+            "{}. {} de {}: {} | data {} | {} | {}",
+            i + 1,
+            if entry.kind == "in" { "entrada" } else { "saída" },
+            brl(entry.amount_cents),
+            entry.description.split_whitespace().collect::<Vec<_>>().join(" "),
+            entry.date,
+            source_name(ctx, entry.source_id),
+            category_name(ctx, entry.category_id),
+        );
+        if !entry.payment.is_empty() {
+            line.push_str(&format!(" | {}", finance::payment_label(&entry.payment)));
+        }
+        if let Some(count) = entry.installments.filter(|n| *n > 1) {
+            line.push_str(&format!(" | {count} parcelas"));
+        }
+        if purchase.monthly {
+            line.push_str(" | conta fixa");
+        }
+        if last == Some(purchase.batch.as_str()) {
+            line.push_str(" | última mensagem");
+        }
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text
+}
+
 async fn answer(app: &App, ctx: &mut Context, id: &str, message: &str) -> AppResult<String> {
     if message.chars().count() > 1000 {
         return Ok("A mensagem ficou longa demais. Mande em partes menores.".into());
@@ -155,9 +277,10 @@ async fn answer(app: &App, ctx: &mut Context, id: &str, message: &str) -> AppRes
     let command = rules::command(message)
         .map(|intent| Reading { intencao: intent.into(), ..Default::default() })
         .or_else(|| rules::fast(message, &ctx.sources, &ctx.categories));
+    let people = format!("Quem escreve: {}. Pessoas do sistema: {}.", ctx.user.name, ctx.people.join(", "));
     let reading = match command {
         Some(reading) => Some(reading),
-        None => match ai::read(app, message, &ctx.history, &ctx.sources, &ctx.categories).await {
+        None => match ai::read(app, message, &ctx.history, &people, &numbered(ctx), &ctx.sources, &ctx.categories).await {
             Some(reading) => Some(reading),
             None => rules::fallback(message, &ctx.sources, &ctx.categories),
         },
@@ -177,11 +300,12 @@ async fn answer(app: &App, ctx: &mut Context, id: &str, message: &str) -> AppRes
             register(&conn, ctx, id, &mut items)
         }
         "corrigir" => {
-            let mut item = reading.correcao;
-            item.iter_mut().for_each(|item| fix_date(item, message));
-            correct(&conn, ctx, item.as_mut())
+            let mut items = reading.correcoes;
+            items.iter_mut().for_each(|item| fix_date(item, message));
+            correct(&conn, ctx, &items, &app.cfg.app_url)
         }
-        "desfazer" => undo(&conn, ctx),
+        "desfazer" if reading.apagar.is_empty() => undo(&conn, ctx),
+        "desfazer" => delete(&conn, ctx, &reading.apagar, &reading.citado),
         "consultar" => {
             let question = reading.consulta.unwrap_or_default();
             let mut reply = query(&conn, ctx, &question)?;
@@ -208,7 +332,7 @@ fn help(ctx: &Context) -> String {
     format!(
         "*Registrar*\n• 20 reais pastel saída\n• 300 reais {source} entrada\n• 600 tênis em 3x no crédito\n• internet 100 todo mês dia 10\n\n\
          *Perguntar*\n• quanto gastei com comida esse mês?\n• quanto tem da {source}?\n• quais contas vencem?\n\n\
-         *Arrumar*\n• na verdade foi 25\n• desfazer"
+         *Arrumar*\n• na verdade foi 25\n• o do tênis foi no pix\n• apaga o do pastel\n• desfazer"
     )
 }
 
@@ -327,6 +451,9 @@ fn describe(ctx: &Context, entry: &Entry) -> String {
         source_name(ctx, entry.source_id),
         category_name(ctx, entry.category_id)
     ));
+    if !entry.payment.is_empty() {
+        line.push_str(&format!(" · {}", finance::payment_label(&entry.payment)));
+    }
     line
 }
 
@@ -375,14 +502,7 @@ fn register(conn: &Connection, ctx: &mut Context, id: &str, items: &mut [Item]) 
 
     let title = if items.len() == 1 { "✅ Anotado" } else { "✅ Anotados" };
     let mut reply = format!("{title}\n{}{}\n", lines.join("\n\n"), created_note(&created));
-    let mut shown = Vec::new();
-    for (source, ..) in &touched {
-        if !shown.contains(source) {
-            shown.push(*source);
-            let balance = balance(conn, ctx, *source)?;
-            reply.push_str(&format!("\nSaldo {}: *{}*", source_name(ctx, *source), brl(balance)));
-        }
-    }
+    reply.push_str(&balances(conn, ctx, touched.iter().map(|t| t.0))?);
     for budget in finance::budgets(conn, &ctx.user.scope, &dates::month_of(dates::today()))? {
         let hit = touched
             .iter()
@@ -402,6 +522,19 @@ fn register(conn: &Connection, ctx: &mut Context, id: &str, items: &mut [Item]) 
 
 fn balance(conn: &Connection, ctx: &Context, source: i64) -> AppResult<i64> {
     Ok(finance::sources(conn, &ctx.user.scope.narrow(Some(source))?)?.iter().map(|s| s.balance_cents).sum())
+}
+
+/// Uma linha de saldo para cada fonte, sem repetir.
+fn balances(conn: &Connection, ctx: &Context, sources: impl Iterator<Item = i64>) -> AppResult<String> {
+    let mut shown = Vec::new();
+    let mut text = String::new();
+    for source in sources {
+        if !shown.contains(&source) {
+            shown.push(source);
+            text.push_str(&format!("\nSaldo {}: *{}*", source_name(ctx, source), brl(balance(conn, ctx, source)?)));
+        }
+    }
+    Ok(text)
 }
 
 /// Último lote criado pelo WhatsApp nas últimas 24 horas.
@@ -438,56 +571,148 @@ fn undo(conn: &Connection, ctx: &Context) -> AppResult<String> {
     Ok(format!("↩️ Desfeito: *{}*", names.join(", ")))
 }
 
-fn correct(conn: &Connection, ctx: &mut Context, item: Option<&mut Item>) -> AppResult<String> {
-    let Some(item) = item else {
-        return Ok("O que devo corrigir? Por exemplo: *na verdade foi 25*.".into());
-    };
-    let Some(batch) = last_batch(conn, ctx.user.id)? else {
-        return Ok("Não há lançamento recente do WhatsApp para corrigir.".into());
-    };
-    let (rows, purchases, total): (u32, u32, Option<i64>) = conn.query_row(
-        "SELECT count(*), count(DISTINCT description || kind || source_id || coalesce(installment_total, -id)),
-                sum(amount_cents) FROM transactions WHERE batch = ?1",
-        [&batch],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    let Some(total) = total.filter(|_| purchases == 1) else {
-        return Ok("Esse não dá para corrigir por aqui. Responda *desfazer* e mande de novo.".into());
-    };
-    let current = conn.query_row(
-        "SELECT source_id, category_id, kind, description, date, payment FROM transactions
-         WHERE batch = ?1 ORDER BY id LIMIT 1",
-        [&batch],
-        |r| {
-            Ok(Entry {
-                source_id: r.get(0)?,
-                category_id: r.get(1)?,
-                kind: r.get(2)?,
-                amount_cents: total,
-                description: r.get(3)?,
-                date: r.get(4)?,
-                payment: r.get(5)?,
-                installments: Some(rows),
-            })
-        },
-    )?;
+const WHICH: &str = "Não achei esse lançamento entre os mais recentes, então não mudei nada. Diga o nome dele, por exemplo: *o da gasolina foi no pix*. Os mais antigos dá para mudar no site.";
+
+/// Compras citadas pela IA. `None` quando algum número não existe na lista.
+fn pick(ctx: &Context, numbers: &[i64]) -> Option<Vec<Purchase>> {
+    let found: Option<Vec<Purchase>> =
+        numbers.iter().map(|n| ctx.purchases.get(usize::try_from(*n).ok()?.checked_sub(1)?).cloned()).collect();
+    found.filter(|list| !list.is_empty())
+}
+
+/// Tira números repetidos, mantendo a ordem.
+fn unique(numbers: impl Iterator<Item = i64>) -> Vec<i64> {
+    numbers.fold(Vec::new(), |mut seen, n| {
+        if !seen.contains(&n) {
+            seen.push(n);
+        }
+        seen
+    })
+}
+
+/// Confere se o nome citado aparece mesmo no lançamento: a IA às vezes escolhe outro quando não acha o pedido.
+fn mentions(ctx: &Context, target: &Purchase, cited: &str) -> bool {
+    let entry = &target.entry;
+    let known = text::words(&format!(
+        "{} {} {} {}",
+        brl(entry.amount_cents),
+        entry.description,
+        category_name(ctx, entry.category_id),
+        source_name(ctx, entry.source_id)
+    ));
+    // Só o começo da palavra, para "pasteis" combinar com "pastel".
+    let start = |word: &str| word.chars().take(4).collect::<String>();
+    let cited: Vec<String> = text::words(cited)
+        .iter()
+        .filter(|w| w.parse::<u32>().is_ok() || (w.chars().count() > 2 && *w != "reais"))
+        .map(|w| start(w))
+        .collect();
+    cited.is_empty() || known.iter().any(|word| cited.contains(&start(word)))
+}
+
+fn delete(conn: &Connection, ctx: &Context, numbers: &[i64], cited: &str) -> AppResult<String> {
+    let Some(targets) = pick(ctx, &unique(numbers.iter().copied())) else { return Ok(WHICH.into()) };
+    if !targets.iter().all(|t| mentions(ctx, t, cited)) {
+        return Ok(WHICH.into());
+    }
+    if targets.len() > MAX_DELETED {
+        return Ok(format!("São {} lançamentos. Para não apagar por engano, aqui vão até {MAX_DELETED} por vez.", targets.len()));
+    }
     let tx = conn.unchecked_transaction()?;
-    let kind = match item.tipo.as_deref() {
-        Some("entrada") => "in".to_string(),
-        Some("saida") => "out".to_string(),
-        _ => current.kind.clone(),
-    };
-    let created = ensure_category(&tx, ctx, item, &kind)?;
-    let entry = merge(ctx, item, current)?;
-    tx.execute("DELETE FROM transactions WHERE batch = ?1", [&batch])?;
-    finance::insert(&tx, &entry, &batch, "whatsapp", ctx.user.id)?;
+    for target in &targets {
+        for id in &target.ids {
+            if target.monthly {
+                // Só entram na lista contas criadas há menos de 24 h: o que elas lançaram sai junto.
+                tx.execute("DELETE FROM transactions WHERE recurring_id = ?1", [id])?;
+                tx.execute("DELETE FROM recurring WHERE id = ?1", [id])?;
+            } else {
+                tx.execute("DELETE FROM transactions WHERE id = ?1", [id])?;
+            }
+        }
+    }
     tx.commit()?;
+    let lines: Vec<String> = targets.iter().map(|t| describe(ctx, &t.entry)).collect();
+    let balances = balances(conn, ctx, targets.iter().map(|t| t.entry.source_id))?;
+    Ok(format!("🗑️ {}\n{}\n{balances}", if targets.len() == 1 { "Apagado" } else { "Apagados" }, lines.join("\n\n")))
+}
+
+fn save(conn: &Connection, ctx: &Context, target: &Purchase, entry: &Entry) -> AppResult<()> {
+    let old = &target.entry;
+    let reshaped = entry.installments != old.installments
+        || (target.ids.len() > 1 && (entry.amount_cents != old.amount_cents || entry.date != old.date));
+    if reshaped {
+        for id in &target.ids {
+            conn.execute("DELETE FROM transactions WHERE id = ?1", [id])?;
+        }
+        finance::insert(conn, entry, &target.batch, &target.origin, ctx.user.id)?;
+        return Ok(());
+    }
+    finance::validate(conn, entry)?;
+    for id in &target.ids {
+        // Em parcelas, valor e data são de cada uma e aqui não mudam.
+        let changed = conn.execute(
+            "UPDATE transactions SET source_id = ?2, category_id = ?3, kind = ?4, description = ?5, payment = ?6,
+                    amount_cents = iif(?7, ?8, amount_cents), date = iif(?7, ?9, date) WHERE id = ?1",
+            params![
+                id,
+                entry.source_id,
+                entry.category_id,
+                entry.kind,
+                entry.description.trim(),
+                entry.payment,
+                target.ids.len() == 1,
+                entry.amount_cents,
+                entry.date
+            ],
+        )?;
+        if changed == 0 {
+            return Err(AppError::NotFound);
+        }
+    }
+    Ok(())
+}
+
+fn correct(conn: &Connection, ctx: &mut Context, items: &[Item], site: &str) -> AppResult<String> {
+    let numbers = unique(items.iter().map(|i| i.numero.unwrap_or(0)));
+    let Some(targets) = pick(ctx, &numbers) else { return Ok(WHICH.into()) };
+    if let Some(fixed) = targets.iter().find(|t| t.monthly) {
+        return Ok(format!(
+            "*{}* é uma conta fixa e não dá para corrigir por aqui. Mude em Contas fixas, no site: {site}",
+            fixed.entry.description
+        ));
+    }
+    let tx = conn.unchecked_transaction()?;
+    let (mut lines, mut created, mut sources, mut changed) = (Vec::new(), Vec::new(), Vec::new(), false);
+    for (number, target) in numbers.iter().zip(&targets) {
+        let mut entry = target.entry.clone();
+        for item in items.iter().filter(|i| i.numero == Some(*number)) {
+            let mut item = item.clone();
+            let kind = match item.tipo.as_deref() {
+                Some("entrada") => "in".to_string(),
+                Some("saida") => "out".to_string(),
+                _ => entry.kind.clone(),
+            };
+            created.extend(ensure_category(&tx, ctx, &mut item, &kind)?);
+            entry = merge(ctx, &item, entry)?;
+        }
+        if entry != target.entry {
+            save(&tx, ctx, target, &entry)?;
+            changed = true;
+        }
+        lines.push(describe(ctx, &entry));
+        sources.push(entry.source_id);
+    }
+    tx.commit()?;
+    let title = match (changed, lines.len()) {
+        (false, _) => "👍 Já estava assim",
+        (_, 1) => "✏️ Corrigido",
+        _ => "✏️ Corrigidos",
+    };
     Ok(format!(
-        "✏️ Corrigido\n{}{}\n\nSaldo {}: *{}*",
-        describe(ctx, &entry),
-        created_note(created.as_slice()),
-        source_name(ctx, entry.source_id),
-        brl(balance(conn, ctx, entry.source_id)?)
+        "{title}\n{}{}\n{}",
+        lines.join("\n\n"),
+        created_note(&created),
+        balances(conn, ctx, sources.into_iter())?
     ))
 }
 

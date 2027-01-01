@@ -356,7 +356,7 @@ async fn ia_cria_categoria_uma_vez_e_reaproveita() {
 
 #[tokio::test]
 async fn ia_corrige_para_categoria_nova() {
-    let url = fake_gemini(json!({ "intencao": "corrigir", "correcao": { "categoria_nova": "Festas" } })).await;
+    let url = fake_gemini(json!({ "intencao": "corrigir", "correcoes": [{ "numero": 1, "categoria_nova": "Festas" }] })).await;
     let app = app_with(&url);
     say(&app, "m1", RAUL, "20 reais pastel saida").await;
     let (_, reply) = say(&app, "m2", RAUL, "a categoria é festas").await;
@@ -365,12 +365,99 @@ async fn ia_corrige_para_categoria_nova() {
 
 #[tokio::test]
 async fn ia_corrige_o_ultimo_lancamento() {
-    let url = fake_gemini(json!({ "intencao": "corrigir", "correcao": { "valor": 25, "fonte": "MaxFrio" } })).await;
+    let url = fake_gemini(json!({ "intencao": "corrigir", "correcoes": [{ "numero": 1, "valor": 25, "fonte": "MaxFrio" }] })).await;
     let app = app_with(&url);
     say(&app, "m1", RAUL, "20 reais pastel saida").await;
     let (_, reply) = say(&app, "m2", RAUL, "na verdade foi 25 da maxfrio").await;
     assert!(reply.contains("R$ 25,00") && reply.contains("Pastel") && reply.contains("MaxFrio"), "{reply}");
     assert_eq!(count(&app), 1);
+}
+
+/// (descrição, valor, pagamento), do primeiro ao último registrado.
+fn saved(app: &Shared) -> Vec<(String, i64, String)> {
+    app.db()
+        .prepare("SELECT description, amount_cents, payment FROM transactions ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// O número 1 é o mais novo: 1 = gasolina, 2 = vps.
+async fn vps_e_gasolina(answer: Value) -> Shared {
+    let app = app_with(&fake_gemini(answer).await);
+    app.db().execute("INSERT INTO categories (name, kind) VALUES ('Tecnologia', 'out')", []).unwrap();
+    say(&app, "m1", RAUL, "39 reais vps saida").await;
+    say(&app, "m2", RAUL, "58,53 reais gasolina saida").await;
+    assert_eq!(count(&app), 2);
+    app
+}
+
+#[tokio::test]
+async fn ia_corrige_so_o_lancamento_citado() {
+    let app = vps_e_gasolina(json!({ "intencao": "corrigir", "correcoes": [{ "numero": 2, "pagamento": "pix" }] })).await;
+    let (_, reply) = say(&app, "m3", RAUL, "o da vps tambem foi pix").await;
+    assert!(reply.contains("Corrigido\n") && reply.contains("*Vps*") && reply.contains("· pix"), "{reply}");
+    assert!(!reply.contains("Gasolina"), "{reply}");
+    assert_eq!(saved(&app), [("Vps".into(), 3900, "pix".into()), ("Gasolina".into(), 5853, String::new())]);
+    let (_, reply) = say(&app, "m4", RAUL, "o da vps foi pix").await;
+    assert!(reply.contains("Já estava assim"), "{reply}");
+}
+
+#[tokio::test]
+async fn ia_corrige_varios_de_uma_vez() {
+    let app = vps_e_gasolina(json!({ "intencao": "corrigir", "correcoes": [
+        { "numero": 1, "pagamento": "pix" }, { "numero": 2, "pagamento": "pix" }, { "numero": 2, "valor": 40 }
+    ] }))
+    .await;
+    let (_, reply) = say(&app, "m3", RAUL, "os 2 pagamentos de ontem foram no pix").await;
+    assert!(reply.contains("Corrigidos") && reply.contains("Vps") && reply.contains("Gasolina"), "{reply}");
+    assert_eq!(reply.matches("Saldo").count(), 1, "{reply}");
+    assert_eq!(saved(&app), [("Vps".into(), 4000, "pix".into()), ("Gasolina".into(), 5853, "pix".into())]);
+}
+
+#[tokio::test]
+async fn ia_apaga_so_o_lancamento_citado() {
+    let app = vps_e_gasolina(json!({ "intencao": "desfazer", "citado": "VPS de 39 reais", "apagar": [2] })).await;
+    let (_, reply) = say(&app, "m3", RAUL, "apaga o da vps").await;
+    assert!(reply.contains("Apagado") && reply.contains("Vps") && reply.contains("-R$ 58,53"), "{reply}");
+    assert_eq!(saved(&app), [("Gasolina".into(), 5853, String::new())]);
+}
+
+#[tokio::test]
+async fn alvo_desconhecido_pergunta_e_nao_muda_nada() {
+    for answer in [
+        json!({ "intencao": "corrigir", "correcoes": [{ "numero": 0, "valor": 1 }] }),
+        json!({ "intencao": "corrigir", "correcoes": [{ "numero": 2, "valor": 1 }, { "numero": 99, "valor": 1 }] }),
+        json!({ "intencao": "corrigir", "correcoes": [{ "valor": 1 }] }),
+        json!({ "intencao": "corrigir" }),
+        json!({ "intencao": "desfazer", "apagar": [0] }),
+        json!({ "intencao": "desfazer", "apagar": [-1] }),
+        // A IA escolheu outro no lugar do que não existe.
+        json!({ "intencao": "desfazer", "citado": "uber", "apagar": [2] }),
+        json!({ "intencao": "desfazer", "citado": "vps", "apagar": [2, 1] }),
+        json!({ "intencao": "desfazer", "citado": "20 reais", "apagar": [2] }),
+        json!({ "intencao": "desfazer" }),
+    ] {
+        let app = vps_e_gasolina(answer.clone()).await;
+        let (_, reply) = say(&app, "m3", RAUL, "muda o do mercado").await;
+        assert!(reply.contains("Não achei"), "{answer}: {reply}");
+        assert_eq!(saved(&app), [("Vps".into(), 3900, String::new()), ("Gasolina".into(), 5853, String::new())]);
+    }
+}
+
+#[tokio::test]
+async fn ia_corrige_compra_parcelada_inteira() {
+    let url = fake_gemini(json!({ "intencao": "corrigir", "correcoes": [{ "numero": 1, "pagamento": "credito", "valor": 900 }] })).await;
+    let app = app_with(&url);
+    let owner = login(&app, "raul", "senha-de-teste").await;
+    let body = json!({ "source_id": 1, "category_id": 1, "kind": "out", "amount_cents": 60000, "description": "Tênis",
+        "date": dates::iso(dates::today()), "payment": "", "installments": 3 });
+    assert_eq!(call(&app, "POST", "/api/transactions", &owner, body).await.status, StatusCode::OK);
+    let (_, reply) = say(&app, "m1", RAUL, "o tênis foi 900 no crédito").await;
+    assert!(reply.contains("R$ 900,00") && reply.contains("3x") && reply.contains("crédito"), "{reply}");
+    assert_eq!(saved(&app), vec![("Tênis".to_string(), 30000, "credito".to_string()); 3]);
 }
 
 #[tokio::test]

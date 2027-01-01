@@ -16,7 +16,11 @@ use crate::{
 pub struct Reading {
     pub intencao: String,
     pub lancamentos: Vec<Item>,
-    pub correcao: Option<Item>,
+    pub correcoes: Vec<Item>,
+    /// Nome que a pessoa usou para o lançamento a corrigir ou apagar.
+    pub citado: String,
+    /// Números da lista de recentes a apagar.
+    pub apagar: Vec<i64>,
     pub consulta: Option<Question>,
     pub resposta: Option<String>,
 }
@@ -24,6 +28,8 @@ pub struct Reading {
 #[derive(Deserialize, Debug, Default, Clone)]
 #[serde(default)]
 pub struct Item {
+    /// Em correções, o número do lançamento na lista de recentes.
+    pub numero: Option<i64>,
     pub tipo: Option<String>,
     pub valor: Option<f64>,
     pub descricao: Option<String>,
@@ -95,7 +101,7 @@ fn calendar(today: NaiveDate) -> String {
     )
 }
 
-fn system_prompt(sources: &[Source], categories: &[Category], today: NaiveDate) -> String {
+fn system_prompt(people: &str, sources: &[Source], categories: &[Category], today: NaiveDate) -> String {
     let default = sources.iter().find(|s| s.is_default).map_or("", |s| s.name.as_str());
     let other = sources.iter().find(|s| !s.is_default).map_or(default, |s| s.name.as_str());
     let names = |kind: &str| {
@@ -104,14 +110,24 @@ fn system_prompt(sources: &[Source], categories: &[Category], today: NaiveDate) 
     format!(
         "Você interpreta mensagens de WhatsApp de um controle financeiro brasileiro e devolve só JSON.\n\n\
 {calendar}\nCopie as datas desta lista; não calcule.\n\n\
+{people}\n\
+Chame as pessoas pelo nome, nunca por parentesco. Se a mensagem citar um parente que combina com alguém do sistema \
+(\"minha mãe\" e só há uma mulher), escreva o nome dela na descricao, no citado e na resposta. Se não combinar com ninguém, \
+mantenha como foi escrito.\n\n\
 Fontes de dinheiro: {sources}. A padrão é \"{default}\", o dinheiro da própria pessoa (\"eu\", \"mim\", \"meu\").\n\
 Categorias de saída: {out}.\nCategorias de entrada: {inc}.\n\n\
 Intenções:\n\
 - registrar: informa um gasto ou um ganho. Preencha lancamentos.\n\
 - consultar: pergunta sobre valores, gastos, entradas, saldo, limites ou próximas contas. Preencha consulta.\n\
-- corrigir: muda o último lançamento (\"na verdade foi 25\", \"era da {other}\"). Preencha correcao só com o que muda. Se pedir uma \
-categoria que não existe, coloque o nome em categoria_nova.\n\
-- desfazer: apagar o último lançamento.\n- link: pede o site ou painel.\n- ajuda: pergunta o que dá para fazer.\n\
+- corrigir: muda um ou mais lançamentos recentes (\"na verdade foi 25\", \"era da {other}\", \"o do mercado foi no pix\"). \
+Preencha correcoes com um item para cada lançamento que muda, com o numero dele na lista e só os campos que mudam. \
+\"os 2 de ontem foram no débito\" são 2 itens: confira a data na lista. Se pedir uma categoria que não existe, \
+coloque o nome em categoria_nova.\n\
+- desfazer: apagar lançamentos recentes. Preencha apagar com os números da lista.\n\
+- Em corrigir e desfazer, citado é o produto, loja ou assunto que a pessoa usou para dizer qual (\"apaga o da padaria\": \
+\"padaria\"), ou \"\" se ela não disse. Sem dizer qual, vale o que está marcado como \"última mensagem\". Se nada na lista \
+combina com o citado, use só o número 0; nunca escolha outro no lugar.\n\
+- link: pede o site ou painel.\n- ajuda: pergunta o que dá para fazer.\n\
 - conversa: qualquer outra coisa. Use resposta com uma frase curta em português, sem inventar valores.\n\n\
 lancamentos, um item por gasto ou ganho:\n\
 - valor é o total em reais; \"3x de 100\" é valor 300 e parcelas 3. Se a pessoa não disse quanto foi, omita valor.\n\
@@ -160,16 +176,20 @@ fn schema(sources: &[Source], categories: &[Category]) -> Value {
         "parcelas": { "type": "INTEGER" },
         "mensal": { "type": "BOOLEAN" }
     });
+    let mut fix = item.clone();
+    fix["numero"] = json!({ "type": "INTEGER" });
     json!({
         "type": "OBJECT",
         "properties": {
             "intencao": one_of(INTENTS),
+            "citado": text,
             "lancamentos": { "type": "ARRAY", "items": {
                 "type": "OBJECT",
                 "properties": item,
                 "required": ["tipo", "descricao", "fonte", "categoria", "categoria_nova", "data", "mensal"]
             } },
-            "correcao": { "type": "OBJECT", "properties": item },
+            "correcoes": { "type": "ARRAY", "items": { "type": "OBJECT", "properties": fix, "required": ["numero"] } },
+            "apagar": { "type": "ARRAY", "items": { "type": "INTEGER" } },
             "consulta": {
                 "type": "OBJECT",
                 "properties": {
@@ -185,7 +205,8 @@ fn schema(sources: &[Source], categories: &[Category]) -> Value {
             },
             "resposta": text
         },
-        "required": ["intencao"]
+        "required": ["intencao", "citado"],
+        "propertyOrdering": ["intencao", "citado", "lancamentos", "correcoes", "apagar", "consulta", "resposta"]
     })
 }
 
@@ -194,6 +215,8 @@ pub async fn read(
     app: &App,
     message: &str,
     history: &[(String, String)],
+    people: &str,
+    recent: &str,
     sources: &[Source],
     categories: &[Category],
 ) -> Option<Reading> {
@@ -208,9 +231,12 @@ pub async fn read(
         }
         content.push('\n');
     }
+    if !recent.is_empty() {
+        content.push_str(&format!("Lançamentos recentes, do mais novo ao mais antigo:\n{recent}\n"));
+    }
     content.push_str(&format!("Mensagem atual: {message}"));
     let body = json!({
-        "systemInstruction": { "parts": [{ "text": system_prompt(sources, categories, dates::today()) }] },
+        "systemInstruction": { "parts": [{ "text": system_prompt(people, sources, categories, dates::today()) }] },
         "contents": [{ "role": "user", "parts": [{ "text": content }] }],
         "generationConfig": {
             "responseMimeType": "application/json",
@@ -225,7 +251,13 @@ pub async fn read(
     for (model, wait) in [(main, 0), (fallback, 0), (main, 800)] {
         tokio::time::sleep(Duration::from_millis(wait)).await;
         match call(app, model, &body).await {
-            Ok(reading) if INTENTS.contains(&reading.intencao.as_str()) => return Some(reading),
+            Ok(mut reading) if INTENTS.contains(&reading.intencao.as_str()) => {
+                // Sem alvo, é melhor perguntar do que apagar o último por engano.
+                if reading.intencao == "desfazer" && reading.apagar.is_empty() {
+                    reading.apagar.push(0);
+                }
+                return Some(reading);
+            }
             Ok(reading) => tracing::warn!("{model}: intenção desconhecida '{}'", reading.intencao),
             Err(error) => tracing::warn!("{model}: {error}"),
         }

@@ -21,6 +21,7 @@ A IA (Gemini) só transforma texto em dados; quem soma é o banco. Se nenhuma ca
 | `internet 100 todo mês dia 10` | Conta fixa, lançada sozinha todo mês |
 | `quanto gastei com comida esse mês?` | Total, separado por fonte |
 | `na verdade foi 25` / `desfazer` | Corrige ou apaga o último lançamento |
+| `o da vps foi no pix` / `os 2 de ontem foram no débito` / `apaga o do pastel` | Corrige ou apaga os citados, entre os 15 mais recentes |
 
 O dono vê e altera tudo. Convidados só consultam as fontes liberadas em **Ajustes → Pessoas**, no site e no WhatsApp.
 

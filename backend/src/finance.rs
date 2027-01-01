@@ -12,6 +12,15 @@ use crate::{
 pub const MAX_CENTS: i64 = 100_000_000_000;
 pub const PAYMENTS: &[&str] = &["pix", "dinheiro", "debito", "credito", "boleto", "transferencia"];
 
+pub fn payment_label(value: &str) -> &str {
+    match value {
+        "debito" => "débito",
+        "credito" => "crédito",
+        "transferencia" => "transferência",
+        other => other,
+    }
+}
+
 /// Fontes que o usuário pode ver. `None` significa todas (dono).
 #[derive(Clone, Debug)]
 pub struct Scope(pub Option<Vec<i64>>);
@@ -77,7 +86,7 @@ pub struct Transaction {
     pub origin: String,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Entry {
     pub source_id: i64,
     pub category_id: i64,
